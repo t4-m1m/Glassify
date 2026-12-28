@@ -1,4 +1,4 @@
-name: Windows CI
+name: Glassify Windows CI
 
 on:
   push:
@@ -10,21 +10,48 @@ permissions:
   contents: read
 
 jobs:
-  test-and-build:
+  windows-x64:
+    name: Build and test Glassify (Windows x64)
     runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
+      - name: Verify toolchain
+        shell: pwsh
+        run: |
+          rustc -Vv
+          cargo -V
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (!(Test-Path $vswhere)) { throw "Visual Studio Build Tools were not found." }
+          & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
       - name: Test
         run: cargo test --workspace
       - name: Build release
-        run: cargo build --release
-      - name: Upload executable
+        run: cargo build --release --bin glassify
+      - name: Package portable EXE
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/glassify.exe dist/Glassify.exe
+          Compress-Archive -Path dist/Glassify.exe -DestinationPath dist/Glassify-Windows-x64-Portable.zip -Force
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { throw "Inno Setup compiler was not installed." }
+          & $iscc installer/glassify.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
-          name: glassify-windows-x64
-          path: target/release/glassify.exe
+          name: Glassify-Windows-x64
+          path: dist/*
           if-no-files-found: error

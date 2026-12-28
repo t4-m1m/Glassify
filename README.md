@@ -1,32 +1,42 @@
 # Glassify
 
-A lightweight, native Windows 11 glass taskbar enhancement.
+**A native frosted-glass taskbar for Windows 11.**
 
-Glassify is a separate project inspired by the visual direction and public feature set of [PuwBar](https://github.com/erikpuw/puwbar). It is not affiliated with the PuwBar author. The initial Glassify implementation is being developed independently and does not load or depend on `SteamFix64.dll`.
+Glassify is an independent rebrand and continuation built from the MIT-licensed PuwBar architecture. It keeps the native Windows taskbar interactions while providing floating glass styling and a native settings window.
 
-## Project status
+## Features
 
-**Early development — not yet a feature-complete replacement.** The first milestone is a safe, reversible glass overlay prototype with no Explorer code injection. Subsequent milestones will add reliable taskbar geometry detection, settings, styles, multi-monitor support, tray integration and packaging.
+- Seven taskbar styles: floating frosted glass, clear glass, reflection, flat frosted glass, transparent, Windows 11, and Liquid Glass.
+- Native Windows 11 taskbar integration and restore-on-exit behavior.
+- Glass effects for Start, Search, Quick Settings, notifications, calendar, jump lists, tooltips, and window previews.
+- Native Direct2D / DirectWrite settings window.
+- Taskbar and popup tint / blur controls.
+- Tray integration, widget controls, language selection, and Windows startup preference.
+- Native C++ tap embedded into the Rust executable; the tap is built with the static MSVC runtime (/MT), so it does not require a separately installed Visual C++ runtime DLL.
+- No dependency on SteamFix64.dll.
 
 ## Requirements
 
-- Windows 11 x64
-- Rust stable (MSVC toolchain)
-- Windows SDK
+- Windows 11 x64.
+- Visual Studio 2022 C++ x64 build tools and Windows SDK for source builds.
+- Rust stable (MSVC toolchain).
 
-## Build
+## Build from source
+
+Open a Developer PowerShell for VS 2022:
 
 ```powershell
+rustup default stable-x86_64-pc-windows-msvc
 cargo test --workspace
-cargo build --release
+cargo build --release --bin glassify
 ```
 
-## Safety and recovery
+The build compiles the embedded native tap and Direct3D shaders. The GitHub Actions workflow builds a Windows x64 executable and publishes it as a downloadable artifact.
 
-Glassify does not replace Windows system files. Its overlay is click-through and can be closed without changing Explorer. If the process exits, Windows' original taskbar remains available.
+## Safety
 
-## License
+Glassify does not replace Windows system files. It applies its taskbar integration at runtime and restores the native taskbar when exited. If anything goes wrong, end Glassify from Task Manager or sign out and back in to restart Explorer.
 
-Glassify's original code is licensed under MIT. See [LICENSE](LICENSE).
+## License and attribution
 
-The project studies the publicly available PuwBar project for compatibility and feature inspiration. PuwBar is separately licensed; see its [repository](https://github.com/erikpuw/puwbar).
+Glassify is MIT licensed. Portions are derived from [PuwBar](https://github.com/erikpuw/puwbar), also MIT licensed; see [LICENSE](LICENSE).

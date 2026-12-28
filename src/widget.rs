@@ -1,0 +1,258 @@
+//! The numbers on the taskbar widgets. The tap draws them (see "The widgets" in glassify_tap.cpp); this side only measures,
+//! and only what is switched on.
+
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::OnceLock;
+use std::thread::Thread;
+use std::time::{Duration, Instant};
+use windows_sys::Wdk::Graphics::Direct3D::*;
+use windows_sys::Win32::Foundation::{FILETIME, LUID};
+use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::System::Threading::GetSystemTimes;
+
+pub(crate) const CPU: u32 = 1 << 0;
+pub(crate) const RAM: u32 = 1 << 1;
+pub(crate) const NETWORK: u32 = 1 << 2;
+pub(crate) const GPU: u32 = 1 << 3;
+pub(crate) const DISK: u32 = 1 << 4;
+pub(crate) const ALL: u32 = CPU | RAM | NETWORK | GPU | DISK;
+
+const SAMPLE_EVERY: Duration = Duration::from_secs(2);
+/// All but the memory load and the disks are the difference of two readings; the second one comes this soon after switching it on.
+const FIRST_SAMPLE: Duration = Duration::from_millis(500);
+/// Shown as a dash.
+const UNKNOWN: i32 = -1;
+
+/// Same order as `WidgetStat` in the tap.
+#[repr(C)]
+struct Stats {
+    /// Percent.
+    cpu: AtomicI32,
+    ram: AtomicI32,
+    gpu: AtomicI32,
+    /// Bytes per second.
+    down: AtomicI32,
+    up: AtomicI32,
+    /// Free megabytes of each drive, A: to Z:.
+    disks: [AtomicI32; 26],
+}
+
+static WIDGETS: AtomicU32 = AtomicU32::new(0);
+static SAMPLER: OnceLock<Option<Thread>> = OnceLock::new();
+
+/// Sets which widgets are on. The measuring thread starts with the first one and sleeps while all are off.
+pub(crate) fn set(widgets: u32) {
+    WIDGETS.store(widgets & ALL, Ordering::Release);
+    if widgets & ALL == 0 && SAMPLER.get().is_none() {
+        return;
+    }
+    let sampler = SAMPLER.get_or_init(|| {
+        let view = crate::liquid::shared_section(windows::core::w!("Local\\Glassify.Stats"), size_of::<Stats>())?;
+        // The section stays mapped for as long as the process runs.
+        let stats: &'static Stats = unsafe { &*(view as *const Stats) };
+        let thread = std::thread::Builder::new().name("widget".into()).spawn(move || sample(stats)).ok()?;
+        Some(thread.thread().clone())
+    });
+    if let Some(thread) = sampler {
+        thread.unpark();
+    }
+}
+
+/// Counters that only grow, each with the number of the thing it belongs to.
+type Counters = Vec<(u64, u64)>;
+
+fn sample(stats: &Stats) {
+    let mut processor: Option<(u64, u64)> = None;
+    let mut network: Option<(Instant, Counters, Counters)> = None;
+    let mut graphics: Option<(Instant, Counters)> = None;
+    loop {
+        let on = WIDGETS.load(Ordering::Acquire);
+        let first = on & CPU != 0 && processor.is_none()
+            || on & NETWORK != 0 && network.is_none()
+            || on & GPU != 0 && graphics.is_none();
+
+        let now = (on & CPU != 0).then(processor_times);
+        let load = processor.zip(now).and_then(|(before, now)| processor_load(before, now));
+        stats.cpu.store(load.unwrap_or(UNKNOWN), Ordering::Relaxed);
+        processor = now;
+
+        stats.ram.store(if on & RAM != 0 { memory_load() } else { UNKNOWN }, Ordering::Relaxed);
+        let free = if on & DISK != 0 { disks_free() } else { [UNKNOWN; 26] };
+        for (disk, free) in stats.disks.iter().zip(free) {
+            disk.store(free, Ordering::Relaxed);
+        }
+
+        let now = if on & NETWORK != 0 { network_bytes() } else { None };
+        let (down, up) = match (&network, &now) {
+            (Some((then, down0, up0)), Some((at, down1, up1))) => {
+                let secs = at.duration_since(*then).as_secs_f64();
+                let rate = |before, now| (growth(before, now).sum::<u64>() as f64 / secs) as i32;
+                (rate(down0, down1), rate(up0, up1))
+            }
+            _ => (UNKNOWN, UNKNOWN),
+        };
+        stats.down.store(down, Ordering::Relaxed);
+        stats.up.store(up, Ordering::Relaxed);
+        network = now;
+
+        let now = if on & GPU != 0 { graphics_times() } else { None };
+        let load = match (&graphics, &now) {
+            // The busiest engine of any graphics card, as Task Manager shows it.
+            (Some((then, before)), Some((at, now))) => {
+                let ticks = at.duration_since(*then).as_nanos() as f64 / 100.0;
+                let busy = growth(before, now).max().unwrap_or(0) as f64;
+                (busy / ticks * 100.0).round().min(100.0) as i32
+            }
+            _ => UNKNOWN,
+        };
+        stats.gpu.store(load, Ordering::Relaxed);
+        graphics = now;
+
+        if on == 0 {
+            std::thread::park();
+        } else {
+            std::thread::park_timeout(if first { FIRST_SAMPLE } else { SAMPLE_EVERY });
+        }
+    }
+}
+
+/// How much each counter grew. One that is new, gone or was reset counts for nothing.
+fn growth<'a>(before: &'a Counters, now: &'a Counters) -> impl Iterator<Item = u64> + 'a {
+    now.iter().filter_map(|(id, value)| {
+        let (_, old) = before.iter().find(|(old_id, _)| old_id == id)?;
+        value.checked_sub(*old)
+    })
+}
+
+/// Bytes received and sent by each network card that is up. Filters and tunnels carry the same bytes again, so only the
+/// hardware counts.
+fn network_bytes() -> Option<(Instant, Counters, Counters)> {
+    const HARDWARE: u8 = 1 << 0;
+    const FILTER: u8 = 1 << 1;
+    let (mut down, mut up) = (Vec::new(), Vec::new());
+    unsafe {
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if GetIfTable2(&mut table) != 0 {
+            return None;
+        }
+        let rows = std::slice::from_raw_parts((&raw const (*table).Table).cast(), (*table).NumEntries as usize);
+        for row in rows {
+            let row: &windows_sys::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2 = row;
+            let flags = row.InterfaceAndOperStatusFlags._bitfield;
+            if row.OperStatus == IfOperStatusUp && flags & (HARDWARE | FILTER) == HARDWARE {
+                down.push((row.InterfaceLuid.Value, row.InOctets));
+                up.push((row.InterfaceLuid.Value, row.OutOctets));
+            }
+        }
+        FreeMibTable(table.cast());
+    }
+    Some((Instant::now(), down, up))
+}
+
+/// Time each engine of each graphics card has been running, in units of 100 ns. Asking does not wake a sleeping card.
+fn graphics_times() -> Option<(Instant, Counters)> {
+    let mut times = Vec::new();
+    unsafe {
+        let mut cards: [D3DKMT_ADAPTERINFO; 16] = std::mem::zeroed();
+        let mut list = D3DKMT_ENUMADAPTERS2 { NumAdapters: cards.len() as u32, pAdapters: cards.as_mut_ptr() };
+        if D3DKMTEnumAdapters2(&mut list) < 0 {
+            return None;
+        }
+        for card in &cards[..list.NumAdapters as usize] {
+            D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: card.hAdapter });
+            let Some(info) = graphics_statistics(card.AdapterLuid, D3DKMT_QUERYSTATISTICS_ADAPTER, 0) else { continue };
+            for engine in 0..info.AdapterInformation.NodeCount {
+                if let Some(info) = graphics_statistics(card.AdapterLuid, D3DKMT_QUERYSTATISTICS_NODE, engine) {
+                    let id = u64::from(card.AdapterLuid.LowPart) << 32 | u64::from(engine);
+                    times.push((id, info.NodeInformation.GlobalInformation.RunningTime as u64));
+                }
+            }
+        }
+    }
+    Some((Instant::now(), times))
+}
+
+unsafe fn graphics_statistics(card: LUID, kind: D3DKMT_QUERYSTATISTICS_TYPE, engine: u32) -> Option<D3DKMT_QUERYSTATISTICS_RESULT> {
+    let mut query: D3DKMT_QUERYSTATISTICS = std::mem::zeroed();
+    query.Type = kind;
+    query.AdapterLuid = card;
+    query.Anonymous.QueryNode.NodeId = engine;
+    // The answer is written into the query, whatever the binding's `const` says.
+    (D3DKMTQueryStatistics(&raw mut query) >= 0).then(|| std::ptr::read_volatile(&raw const query.QueryResult))
+}
+
+/// Idle time and total time of all processors since Windows started.
+fn processor_times() -> (u64, u64) {
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut idle, mut kernel, mut user) = (zero, zero, zero);
+    unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    let ticks = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
+    // Windows counts the idle time as kernel time too.
+    (ticks(idle), ticks(kernel) + ticks(user))
+}
+
+/// Percent of the time between two readings that was not idle; `None` when no time passed.
+fn processor_load(before: (u64, u64), now: (u64, u64)) -> Option<i32> {
+    let total = now.1.checked_sub(before.1).filter(|t| *t > 0)?;
+    let idle = now.0.saturating_sub(before.0).min(total);
+    Some(((total - idle) as f64 / total as f64 * 100.0).round() as i32)
+}
+
+fn memory_load() -> i32 {
+    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    status.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+    if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+        return UNKNOWN;
+    }
+    status.dwMemoryLoad as i32
+}
+
+/// Free megabytes on each drive, A: to Z:. Only hard disks and SSDs count: no USB sticks, discs or network drives.
+fn disks_free() -> [i32; 26] {
+    const DRIVE_FIXED: u32 = 3;
+    let drives = unsafe { GetLogicalDrives() };
+    std::array::from_fn(|i| {
+        let root = [u16::from(b'A') + i as u16, u16::from(b':'), u16::from(b'\\'), 0];
+        let mut free = 0u64;
+        let ok = drives & 1 << i != 0
+            && unsafe {
+                GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED
+                    && GetDiskFreeSpaceExW(root.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) != 0
+            };
+        if ok { i32::try_from(free >> 20).unwrap_or(i32::MAX) } else { UNKNOWN }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn processor_load_is_the_time_not_idle() {
+        assert_eq!(processor_load((0, 0), (75, 100)), Some(25));
+        assert_eq!(processor_load((50, 100), (50, 200)), Some(100));
+        assert_eq!(processor_load((50, 100), (150, 200)), Some(0));
+        assert_eq!(processor_load((50, 100), (50, 100)), None, "no time passed");
+        assert_eq!(processor_load((500, 900), (1, 2)), None, "the clock went back");
+    }
+
+    #[test]
+    fn growth_skips_what_is_new_gone_or_reset() {
+        let before = vec![(1, 100), (2, 500), (3, 7)];
+        let now = vec![(1, 130), (2, 20), (4, 9000)];
+        assert_eq!(growth(&before, &now).collect::<Vec<_>>(), [30]);
+    }
+
+    #[test]
+    fn windows_reports_plausible_numbers() {
+        assert!((1..=100).contains(&memory_load()));
+        assert!(disks_free().iter().any(|free| *free > 0));
+        let (idle, total) = processor_times();
+        assert!(total > 0 && idle <= total);
+        assert!(network_bytes().is_some());
+        assert!(graphics_times().is_some());
+    }
+}
