@@ -1186,7 +1186,7 @@ unsafe fn remove_tray_icon(hwnd: HWND) {
 unsafe fn show_about_dialog(hwnd: HWND, lang: Lang) {
     let t = lang.text();
     let body = format!(
-        "Glassify v{}\n\n{}\n\n{}: erikpuw\nGitHub: https://github.com/erikpuw/glassify",
+        "Glassify v{}\n\n{}\n\n{}: Glassify contributors\nGitHub: https://github.com/t4-m1m/Glassify",
         env!("CARGO_PKG_VERSION"),
         t.about_body,
         t.author
