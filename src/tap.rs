@@ -99,9 +99,9 @@ const AUXILIARY_HOSTS: [&str; 4] = [
     "SearchHost.exe",
 ];
 
-/// The saved UI language; Vietnamese until one is chosen.
+/// The saved UI language; English is the first-run default.
 fn read_lang() -> Lang {
-    Lang::saved().unwrap_or(Lang::Vi)
+    Lang::saved().unwrap_or(Lang::En)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
