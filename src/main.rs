@@ -10,7 +10,9 @@ use windows_sys::Win32::{
 
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 1200;
-const GLASS_ALPHA: u8 = 72;\nconst EXIT_HOTKEY_ID: i32 = 7;\nconst VK_X: u32 = 0x58;
+const GLASS_ALPHA: u8 = 72;
+const EXIT_HOTKEY_ID: i32 = 7;
+const VK_X: u32 = 0x58;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -82,7 +84,12 @@ unsafe extern "system" fn window_proc(
             position_overlay(hwnd);
             0
         }
+        WM_HOTKEY if wparam == EXIT_HOTKEY_ID as usize => {
+            DestroyWindow(hwnd);
+            0
+        }
         WM_DESTROY => {
+            UnregisterHotKey(hwnd, EXIT_HOTKEY_ID);
             KillTimer(hwnd, TIMER_ID);
             PostQuitMessage(0);
             0
@@ -131,6 +138,8 @@ fn main() {
             return;
         }
 
+        // Emergency exit: Ctrl+Alt+Shift+X. The native Windows taskbar is never modified.
+        RegisterHotKey(hwnd, EXIT_HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_SHIFT, VK_X);
         SetLayeredWindowAttributes(hwnd, 0, GLASS_ALPHA, LWA_ALPHA);
         position_overlay(hwnd);
 
