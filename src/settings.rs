@@ -561,7 +561,7 @@ unsafe fn run(hwnd: HWND, act: Act) {
         }
         Act::Reapply => tap::reapply(),
         Act::Github => {
-            ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("https://github.com/erikpuw/glassify").as_ptr(), null(), null(), SW_SHOWNORMAL);
+            ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("https://github.com/t4-m1m/Glassify").as_ptr(), null(), null(), SW_SHOWNORMAL);
         }
         Act::Donate => {
             ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("https://paypal.me/erikpuw").as_ptr(), null(), null(), SW_SHOWNORMAL);
