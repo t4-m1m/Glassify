@@ -1,16 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::{mem::zeroed, ptr::null};
+use std::{mem::zeroed, ptr::{null, null_mut}};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-    Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, GetStockObject, HBRUSH, HDC, HGDIOBJ, WHITE_BRUSH},
+    Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC, HGDIOBJ},
     System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::*,
 };
 
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 1200;
-const GLASS_ALPHA: u8 = 72;
+const GLASS_ALPHA: u8 = 72;\nconst EXIT_HOTKEY_ID: i32 = 7;\nconst VK_X: u32 = 0x58;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -103,7 +103,7 @@ fn main() {
             hInstance: instance,
             hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            hbrBackground: GetStockObject(WHITE_BRUSH) as HBRUSH,
+            hbrBackground: null_mut(),
             lpszMenuName: null(),
             lpszClassName: class_name.as_ptr(),
             cbClsExtra: 0,
